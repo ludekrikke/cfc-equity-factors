@@ -1,0 +1,47 @@
+# ─────────────────────────────────────────────
+# CfC Equity Factor Signal Generator
+# Central hyperparameter configuration
+# ─────────────────────────────────────────────
+
+data:
+  universe: sp500                  # sp500 | stoxx600
+  start_date: "2005-01-01"
+  end_date:   "2024-12-31"
+  train_end:  "2018-12-31"
+  val_end:    "2021-12-31"
+  fundamental_lag_months: 3        # Point-in-time safety lag
+
+features:
+  lookback_months: 24              # L — sequence length fed to model
+  factors:
+    - mom_12_1
+    - reversal
+    - btm
+    - quality
+    - low_vol
+    - size
+  missing_threshold: 0.20          # Drop stocks with > 20 % missing values
+
+model:
+  hidden_size: 64                  # CfC neuron count; try 32 / 64 / 128
+  dropout: 0.1                     # Try 0.1 / 0.2 / 0.3
+
+training:
+  batch_size: 64
+  epochs: 50
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  scheduler: cosine                # cosine | step | none
+  loss: mse                        # mse | rank
+
+walk_forward:
+  initial_train_years: 10
+  retrain_every_years: 1
+  test_window_years: 1
+
+evaluation:
+  top_pct: 0.10                    # Long top 10 %
+  bottom_pct: 0.10                 # Short bottom 10 %
+  transaction_cost_bps: 15         # One-way; 30 bps round-trip
+
+seed: 42
