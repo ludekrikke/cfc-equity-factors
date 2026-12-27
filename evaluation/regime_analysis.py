@@ -60,6 +60,9 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from evaluation.ic_analysis import mean_ic_over_seeds
+from evaluation.predictions import MODEL_META, load_predictions
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s  %(levelname)-8s  %(message)s",
@@ -75,14 +78,6 @@ CACHE_DIR = _ROOT / "data" / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 VIX_CACHE = CACHE_DIR / "vix_monthly.parquet"
-
-# ── Model display config ──────────────────────────────────────────────────────
-MODEL_META = {
-    "linear":    {"label": "Linear",              "color": "#888888"},
-    "lstm":      {"label": "LSTM",                "color": "#2196F3"},
-    "cfc":       {"label": "CfC (MSE)",           "color": "#E91E63"},
-    "cfc_hybrid":{"label": "CfC + Turnover Loss", "color": "#FF9800"},
-}
 
 # ── VIX threshold ─────────────────────────────────────────────────────────────
 VIX_THRESHOLD   = 20.0
@@ -144,23 +139,6 @@ def build_regime_labels(vix: pd.Series, threshold: float = VIX_THRESHOLD) -> pd.
 # IC helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
-def compute_monthly_ic(df: pd.DataFrame) -> pd.Series:
-    """Spearman IC between prediction and target, computed cross-sectionally per month."""
-    def _ic(group: pd.DataFrame) -> float:
-        if len(group) < 10:
-            return np.nan
-        ic, _ = spearmanr(group["prediction"], group["target"])
-        return float(ic) if not np.isnan(ic) else np.nan
-
-    return (
-        df.groupby("date")
-          .apply(_ic)
-          .rename("ic")
-          .sort_index()
-          .dropna()
-    )
-
-
 def ic_stats(ic: pd.Series) -> dict:
     """Standard IC summary statistics."""
     ic = ic.dropna()
@@ -182,25 +160,6 @@ def ic_stats(ic: pd.Series) -> dict:
         "pct_positive": (ic > 0).mean(),
         "n_months":     n,
     }
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Loading helpers
-# ─────────────────────────────────────────────────────────────────────────────
-
-def load_predictions(model_name: str) -> pd.DataFrame | None:
-    path = EVAL_DIR / f"predictions_{model_name}.parquet"
-    if not path.exists():
-        log.warning("  %s not found — skipping.", path.name)
-        return None
-    df = pd.read_parquet(path)
-    df["date"] = pd.to_datetime(df["date"])
-    log.info(
-        "  Loaded %-8s  %s rows  %s → %s",
-        model_name, f"{len(df):,}",
-        df["date"].min().date(), df["date"].max().date(),
-    )
-    return df
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -486,8 +445,8 @@ def print_regime_table(
             if not np.isnan(cfc_ic) and not np.isnan(lstm_ic):
                 diff = cfc_ic - lstm_ic
                 label = "High VIX" if "High" in regime else "Low VIX "
-                direction = "✓ CfC wins" if diff > 0 else "✗ LSTM wins"
-                print(f"  {label}: CfC={cfc_ic:+.4f}  LSTM={lstm_ic:+.4f}  Δ={diff:+.4f}  {direction}")
+                print(f"  {label}: CfC={cfc_ic:+.4f}  LSTM={lstm_ic:+.4f}  Δ={diff:+.4f}")
+        print("  Significance of these gaps: python evaluation/summary.py")
         print()
 
 
@@ -525,10 +484,10 @@ def run_regime_analysis() -> dict:
     cond_stats: dict[str, dict]      = {}
 
     for name in MODEL_META:
-        df = load_predictions(name)
-        if df is None:
+        by_seed = load_predictions(name)
+        if by_seed is None:
             continue
-        ic          = compute_monthly_ic(df)
+        ic          = mean_ic_over_seeds(by_seed)
         ic_dict[name]    = ic
         cond_stats[name] = conditional_ic_stats(ic, regime_df)
         log.info(

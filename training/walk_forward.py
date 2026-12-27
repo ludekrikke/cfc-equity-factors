@@ -46,6 +46,10 @@ Output
     prediction  (float — model output, uncalibrated z-score)
     target      (float — realised cross-sectional z-scored return)
     test_year   (int)
+    seed        (int)
+    split       ("test", or "val" for the year before test_year, scored by
+                 the same model; used to choose the smoothing setting without
+                 looking at test data)
 
   This DataFrame is the input to evaluation/ic_analysis.py and
   evaluation/backtest.py.
@@ -130,22 +134,22 @@ def _window_dates(test_year: int) -> dict[str, str]:
 # Prediction collection (test split)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _collect_test_predictions(
+def _collect_predictions(
     model:      nn.Module,
-    test_ds:    PanelDataset,
+    ds:         PanelDataset,
     batch_size: int,
     device:     torch.device,
 ) -> pd.DataFrame:
     """
-    Run the trained model over the test PanelDataset and return a DataFrame
+    Run the trained model over a PanelDataset and return a DataFrame
     with (date, ticker, prediction, target) rows.
 
     CRITICAL: the DataLoader MUST use shuffle=False so that predictions
-    align in order with test_ds._valid.  Shuffling would silently
+    align in order with ds._valid.  Shuffling would silently
     misalign every (prediction, date, ticker) triple.
     """
     loader = DataLoader(
-        test_ds,
+        ds,
         batch_size  = batch_size * 2,
         shuffle     = False,    # ← must be False — order must match _valid
         num_workers = 0,
@@ -169,8 +173,8 @@ def _collect_test_predictions(
     # Reconstruct (date, ticker) metadata from the dataset's valid index.
     # _valid is a list of _SampleIndex(date_pos, ticker_pos) in the exact
     # order the DataLoader iterates — guaranteed because shuffle=False.
-    dates   = [test_ds.all_dates[d]   for d, _ in test_ds._valid]
-    tickers = [test_ds.all_tickers[t] for _, t in test_ds._valid]
+    dates   = [ds.all_dates[d]   for d, _ in ds._valid]
+    tickers = [ds.all_tickers[t] for _, t in ds._valid]
 
     assert len(predictions) == len(dates), (
         f"Prediction count ({len(predictions)}) != valid-index count "
@@ -206,6 +210,7 @@ def run_walk_forward(
     verbose:          bool  = True,
     loss_type:        str   = "mse",
     turnover_alpha:   float = 0.3,
+    seed:             int   = 0,
 ) -> pd.DataFrame:
     """
     Expanding-window walk-forward evaluation.
@@ -236,6 +241,8 @@ def run_walk_forward(
     verbose         : log per-epoch summary lines (default True)
     loss_type       : "mse" (default) or "hybrid" (ranking + turnover penalty)
     turnover_alpha  : weight on turnover penalty when loss_type="hybrid" (default 0.3)
+    seed            : random seed for initial weights, shuffling and dropout.
+                      The CfC wiring graph is fixed by ncps and does not vary.
 
     Returns
     ───────
@@ -245,6 +252,8 @@ def run_walk_forward(
         prediction  — raw model output (z-score scale)
         target      — realised cross-sectional z-scored return
         test_year   — which walk-forward window this row belongs to
+        seed        — the seed passed in
+        split       — "test" or "val" (see module docstring)
     """
     if device is None:
         device = _auto_device()
@@ -286,7 +295,7 @@ def run_walk_forward(
             sequence_length = sequence_length,
         )
 
-        # ── 2. Build test Dataset (DataLoader created in _collect_test_predictions)
+        # ── 2. Build test Dataset (DataLoader created in _collect_predictions)
         test_ds = PanelDataset(
             df,
             sequence_length = sequence_length,
@@ -300,6 +309,8 @@ def run_walk_forward(
             continue
 
         # ── 3. Fresh model ────────────────────────────────────────────────
+        # Seeded per window so that one window can be rerun on its own.
+        torch.manual_seed(10_000 * seed + test_year)
         model = model_class(**model_kwargs)
         log.info("  Model : %s", repr(model))
 
@@ -346,8 +357,10 @@ def run_walk_forward(
         )
 
         # ── 5. Collect out-of-sample predictions ──────────────────────────
-        year_df = _collect_test_predictions(model, test_ds, batch_size, device)
-        year_df["test_year"] = test_year
+        year_df = _collect_predictions(model, test_ds, batch_size, device)
+        val_df  = _collect_predictions(model, val_loader.dataset, batch_size, device)
+        year_df["split"] = "test"
+        val_df["split"]  = "val"
 
         # Quick IC for this window
         from scipy.stats import spearmanr
@@ -357,7 +370,7 @@ def run_walk_forward(
             ic, f"{len(year_df):,}", time.perf_counter() - win_t0,
         )
 
-        all_dfs.append(year_df)
+        all_dfs.append(pd.concat([val_df, year_df]).assign(test_year=test_year, seed=seed))
 
     if not all_dfs:
         raise RuntimeError(
@@ -367,7 +380,7 @@ def run_walk_forward(
 
     results = pd.concat(all_dfs, ignore_index=True)
     results["date"] = pd.to_datetime(results["date"])
-    results = results.sort_values(["date", "ticker"]).reset_index(drop=True)
+    results = results.sort_values(["split", "date", "ticker"]).reset_index(drop=True)
 
     total_elapsed = time.perf_counter() - total_t0
     log.info("═" * 65)
@@ -379,7 +392,8 @@ def run_walk_forward(
 
     # Overall out-of-sample IC
     from scipy.stats import spearmanr
-    oos_ic, _ = spearmanr(results["prediction"], results["target"])
+    test = results[results["split"] == "test"]
+    oos_ic, _ = spearmanr(test["prediction"], test["target"])
     log.info("  Overall OOS IC    : %.4f", oos_ic)
     log.info("═" * 65)
 

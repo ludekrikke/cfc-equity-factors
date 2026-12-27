@@ -35,6 +35,10 @@ Target
   target       return[T → T+1]                  ⚠️  LABEL ONLY —
                                                     never an input
 
+  size and btm are only safe because market_cap is built from split-
+  consistent prices and share counts (data/market_cap.py).  adj_close × raw
+  share count is NOT safe: it reveals which stocks will split later.
+
 Fundamental lag detail
 ──────────────────────
   download_fundamentals.py already aligns data to SimFin Publish Date.

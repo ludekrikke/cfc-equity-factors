@@ -16,26 +16,33 @@ Output files
   evaluation/predictions_lstm.parquet
   evaluation/predictions_cfc.parquet
 
-  Each file has columns: date, ticker, prediction, target, test_year
+  Each file has columns: date, ticker, prediction, target, test_year, seed,
+  split.  split is "test" or "val"; see training/walk_forward.py.
 
-Runtime estimate (CUDA)
-───────────────────────
-  LinearBaseline : ~10–20 min   (fast convergence, 9 windows)
-  LSTMBaseline   : ~20–40 min
-  CfCModel       : ~60–120 min  (ODE dynamics are slower per batch)
+  Finished seeds are kept in evaluation/runs/ so that an interrupted run can
+  be continued with --skip-existing.
+
+Runtime per seed (one CPU core, 2.3 GHz Xeon)
+─────────────────────────────────────────────
+  LinearBaseline : ~2 min
+  LSTMBaseline   : ~6 min
+  CfCModel       : 15–45 min
 
 Usage
 ─────
     python run_experiment.py                          # all three models
     python run_experiment.py --models linear          # single model
     python run_experiment.py --models linear lstm     # two models
-    python run_experiment.py --skip-existing          # skip if parquet exists
+    python run_experiment.py --seeds 0 1 2            # choose the seeds
+    python run_experiment.py --workers 4              # seeds in parallel (CPU)
+    python run_experiment.py --skip-existing          # keep finished seeds
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import multiprocessing as mp
 import sys
 import time
 from pathlib import Path
@@ -65,7 +72,8 @@ log = logging.getLogger(__name__)
 # ── Paths ─────────────────────────────────────────────────────────────────────
 FACTORS_FILE = _ROOT / "features" / "factors.parquet"
 EVAL_DIR     = _ROOT / "evaluation"
-EVAL_DIR.mkdir(exist_ok=True)
+RUNS_DIR     = EVAL_DIR / "runs"
+RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── Model registry ────────────────────────────────────────────────────────────
 # Each entry: (short_name, model_class, model_kwargs, loss_type)
@@ -118,81 +126,72 @@ HYBRID_CONFIG = dict(
 
 # ─────────────────────────────────────────────────────────────────────────────
 
-def run(models_to_run: list[str], skip_existing: bool, turnover_alpha: float = 0.3) -> None:
-    device = _auto_device()
-    log.info("Device : %s", device)
+def _run_one(job: tuple[str, int, float, int]) -> None:
+    """Walk-forward for one model and one seed, saved to evaluation/runs/."""
+    short_name, seed, turnover_alpha, threads = job
+    if threads:
+        torch.set_num_threads(threads)
 
-    log.info("Loading factors from %s …", FACTORS_FILE)
-    df = pd.read_parquet(FACTORS_FILE)
-    log.info(
-        "  Panel: %s rows · %d tickers · %s → %s",
-        f"{len(df):,}",
-        df.index.get_level_values("Ticker").nunique(),
-        df.index.get_level_values("Date").min().date(),
-        df.index.get_level_values("Date").max().date(),
+    _, model_class, model_kwargs, loss_type = next(
+        m for m in MODEL_REGISTRY if m[0] == short_name
     )
+    t0 = time.perf_counter()
+    results = run_walk_forward(
+        model_class    = model_class,
+        df             = pd.read_parquet(FACTORS_FILE),
+        model_kwargs   = model_kwargs,
+        device         = _auto_device(),
+        loss_type      = loss_type,
+        turnover_alpha = turnover_alpha if loss_type == "hybrid" else 0.0,
+        seed           = seed,
+        **WF_CONFIG,
+    )
+    results.to_parquet(_run_path(short_name, seed), engine="pyarrow", compression="snappy")
+    log.info("Finished %s seed %d in %.0f s", short_name, seed, time.perf_counter() - t0)
 
-    total_t0 = time.perf_counter()
 
-    for short_name, model_class, model_kwargs, loss_type in MODEL_REGISTRY:
-        if short_name not in models_to_run:
-            log.info("Skipping %s (not requested)", short_name)
-            continue
+def _run_path(short_name: str, seed: int) -> Path:
+    return RUNS_DIR / f"{short_name}_seed{seed}.parquet"
 
-        out_path = EVAL_DIR / f"predictions_{short_name}.parquet"
 
-        if skip_existing and out_path.exists():
-            log.info("Skipping %s — %s already exists.", short_name, out_path.name)
-            continue
+def run(
+    models_to_run:  list[str],
+    skip_existing:  bool,
+    seeds:          list[int],
+    workers:        int   = 1,
+    turnover_alpha: float = 0.3,
+) -> None:
+    log.info("Device : %s  |  seeds: %s  |  workers: %d", _auto_device(), seeds, workers)
 
-        log.info("=" * 65)
-        log.info("  Running walk-forward: %s  (loss=%s)", model_class.__name__, loss_type)
-        log.info("  Output → %s", out_path)
-        log.info("=" * 65)
+    # With several workers, one thread each: they would otherwise compete.
+    threads = 1 if workers > 1 else 0
+    jobs = [
+        (name, seed, turnover_alpha, threads)
+        for name in models_to_run
+        for seed in seeds
+        if not (skip_existing and _run_path(name, seed).exists())
+    ]
+    log.info("%d runs to do", len(jobs))
 
-        model_t0 = time.perf_counter()
+    t0 = time.perf_counter()
+    if workers > 1:
+        with mp.get_context("spawn").Pool(workers) as pool:
+            for _ in pool.imap_unordered(_run_one, jobs):
+                pass
+    else:
+        for job in jobs:
+            _run_one(job)
 
-        results = run_walk_forward(
-            model_class    = model_class,
-            df             = df,
-            model_kwargs   = model_kwargs,
-            device         = device,
-            loss_type      = loss_type,
-            turnover_alpha = turnover_alpha if loss_type == "hybrid" else 0.0,
-            **WF_CONFIG,
+    for name in models_to_run:
+        out_path = EVAL_DIR / f"predictions_{name}.parquet"
+        combined = pd.concat(
+            [pd.read_parquet(_run_path(name, s)) for s in seeds], ignore_index=True
         )
+        combined.to_parquet(out_path, engine="pyarrow", compression="snappy")
+        log.info("Saved %s rows → %s", f"{len(combined):,}", out_path.name)
 
-        results.to_parquet(out_path, engine="pyarrow", compression="snappy")
-        elapsed = time.perf_counter() - model_t0
-
-        log.info(
-            "  Saved %s rows → %s  (%.0f s, %.1f MB)",
-            f"{len(results):,}",
-            out_path.name,
-            elapsed,
-            out_path.stat().st_size / 1e6,
-        )
-
-    log.info("=" * 65)
-    log.info("  All done. Total wall time: %.0f s", time.perf_counter() - total_t0)
-    log.info("  Prediction files in: %s", EVAL_DIR)
-
-    # ── Quick summary table ───────────────────────────────────────────────
-    from scipy.stats import spearmanr
-    import numpy as np
-
-    print(f"\n{'Model':<15}  {'Rows':>8}  {'OOS IC':>8}  {'File'}")
-    print("─" * 55)
-    for short_name, _, _, _ in MODEL_REGISTRY:
-        path = EVAL_DIR / f"predictions_{short_name}.parquet"
-        if not path.exists():
-            continue
-        df_res = pd.read_parquet(path)
-        ic, _  = spearmanr(df_res["prediction"], df_res["target"])
-        print(
-            f"{short_name:<15}  {len(df_res):>8,}  {ic:>8.4f}  {path.name}"
-        )
-    print()
+    log.info("All done in %.0f s. Next: python evaluation/summary.py",
+             time.perf_counter() - t0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -211,7 +210,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--skip-existing",
         action = "store_true",
-        help   = "Skip a model if its prediction parquet already exists",
+        help   = "Keep seeds already finished in evaluation/runs/",
     )
     parser.add_argument(
         "--turnover-alpha",
@@ -220,9 +219,24 @@ if __name__ == "__main__":
         metavar = "α",
         help    = "Weight on turnover penalty for cfc_hybrid (default: 0.3)",
     )
+    parser.add_argument(
+        "--seeds",
+        nargs   = "+",
+        type    = int,
+        default = [0, 1, 2, 3, 4],
+        help    = "Random seeds; each model is trained once per seed (default: 0-4)",
+    )
+    parser.add_argument(
+        "--workers",
+        type    = int,
+        default = 1,
+        help    = "Number of seeds to train in parallel (default: 1)",
+    )
     args = parser.parse_args()
     run(
         models_to_run  = args.models,
         skip_existing  = args.skip_existing,
+        seeds          = args.seeds,
+        workers        = args.workers,
         turnover_alpha = args.turnover_alpha,
     )

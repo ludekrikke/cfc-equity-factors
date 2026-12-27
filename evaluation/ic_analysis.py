@@ -47,6 +47,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from evaluation.predictions import MODEL_META, load_predictions
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s  %(levelname)-8s  %(message)s",
@@ -58,15 +60,6 @@ log = logging.getLogger(__name__)
 EVAL_DIR  = _ROOT / "evaluation"
 PLOTS_DIR = EVAL_DIR / "plots"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
-
-# ── Model display config ──────────────────────────────────────────────────────
-MODEL_META = {
-    "linear":     {"label": "Linear Baseline",    "color": "#888888", "ls": "--"},
-    "lstm":        {"label": "LSTM Baseline",      "color": "#2196F3", "ls": "-."},
-    "cfc":         {"label": "CfC (MSE)",          "color": "#E91E63", "ls": "-"},
-    "cfc_hybrid":  {"label": "CfC + Turnover Loss","color": "#FF9800", "ls": "-"},
-}
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Core IC computation
@@ -100,6 +93,13 @@ def compute_monthly_ic(df: pd.DataFrame) -> pd.Series:
           .sort_index()
           .dropna()
     )
+
+
+def mean_ic_over_seeds(by_seed: dict[int, pd.DataFrame]) -> pd.Series:
+    """Monthly IC averaged over seeds, so that tests use months as observations."""
+    return pd.concat(
+        [compute_monthly_ic(df) for df in by_seed.values()], axis=1
+    ).mean(axis=1).rename("ic")
 
 
 def compute_ic_stats(ic_series: pd.Series) -> dict:
@@ -139,25 +139,6 @@ def compute_ic_stats(ic_series: pd.Series) -> dict:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Loading helpers
-# ─────────────────────────────────────────────────────────────────────────────
-
-def load_predictions(model_name: str) -> pd.DataFrame | None:
-    path = EVAL_DIR / f"predictions_{model_name}.parquet"
-    if not path.exists():
-        log.warning("  %s not found — skipping.", path.name)
-        return None
-    df = pd.read_parquet(path)
-    df["date"] = pd.to_datetime(df["date"])
-    log.info("  Loaded %-8s  %s rows  %s → %s",
-             model_name,
-             f"{len(df):,}",
-             df["date"].min().date(),
-             df["date"].max().date())
-    return df
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Plotting
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -193,7 +174,7 @@ def plot_ic_timeseries(
 
     ax.axhline(0, color="black", lw=0.8, ls=":")
     ax.axhline(0.03, color="green", lw=0.8, ls=":", alpha=0.5,
-               label="IC=0.03 (good)")
+               label="IC=0.03")
     ax.set_title("Monthly IC — Out-of-Sample Walk-Forward (2016–2024)\n"
                  "Thin lines = monthly IC, bold lines = 12-month rolling mean",
                  fontsize=12)
@@ -338,10 +319,10 @@ def run_ic_analysis() -> dict[str, dict]:
     stats_dict:     dict[str, dict]       = {}
 
     for name in MODEL_META:
-        df = load_predictions(name)
-        if df is None:
+        by_seed = load_predictions(name)
+        if by_seed is None:
             continue
-        ic  = compute_monthly_ic(df)
+        ic = mean_ic_over_seeds(by_seed)
         ic_series_dict[name] = ic
         stats_dict[name]     = compute_ic_stats(ic)
         log.info("  %-8s  mean_IC=%.4f  ICIR=%.3f  t=%.2f  n=%d",
