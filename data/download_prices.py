@@ -5,10 +5,12 @@ Downloads monthly Adj Close, Volume, and Market Cap for every S&P 500
 constituent from 2005-01-01 to 2024-12-31 via yfinance.
 
 Market Cap is computed as:
-    Adj Close  ×  shares_outstanding (historical time-series via yfinance)
+    Close (split-adjusted only)  ×  shares outstanding in today's share units
+See market_cap.py for why the raw share counts cannot be used directly.
 
 Output
 ──────
+data/splits.csv           – every split per ticker, 2005 to today
 data/prices_raw.parquet   – multi-index (Date [month-end], Ticker)
                             columns: adj_close, volume, market_cap, close
 
@@ -30,10 +32,13 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
+from market_cap import compute_market_cap
+
 # ── Paths ─────────────────────────────────────────────────────────────────────
 ROOT       = Path(__file__).resolve().parent          # …/cfc-equity-factors/data/
 CACHE_DIR  = ROOT / "cache" / "shares"
 OUT_FILE   = ROOT / "prices_raw.parquet"
+SPLITS_FILE = ROOT / "splits.csv"
 
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -146,9 +151,10 @@ def download_price_chunks(tickers: list[str]) -> pd.DataFrame:
             raw = yf.download(
                 batch,
                 start=START,
-                end=END,
-                auto_adjust=True,      # gives Adj Close in 'Close' column
-                actions=False,
+                # No `end`: prices are restated for splits up to today, so we
+                # need every split up to today. Rows after END are cut below.
+                auto_adjust=False,     # keep Close and Adj Close separate
+                actions=True,          # adds 'Stock Splits'
                 progress=False,
                 threads=True,
                 group_by="column",     # MultiIndex: (field, ticker)
@@ -166,38 +172,39 @@ def download_price_chunks(tickers: list[str]) -> pd.DataFrame:
     return pd.concat(chunks, axis=1)
 
 
-def extract_daily_prices(raw: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
+def extract_daily_prices(
+    raw: pd.DataFrame, tickers: list[str]
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    From the batched download result, extract (Close, Volume) per ticker
-    into a long-format DataFrame with columns [ticker, adj_close, volume].
-    Note: with auto_adjust=True, yfinance puts adjusted prices into 'Close'.
+    From the batched download result, extract per ticker:
+      daily  – long format [date, ticker, adj_close, close, volume], up to END
+      splits – long format [ticker, date, ratio], up to today
     """
-    records: list[pd.DataFrame] = []
+    fields = {"Adj Close": "adj_close", "Close": "close", "Volume": "volume"}
+    records:    list[pd.DataFrame] = []
+    split_rows: list[tuple]        = []
 
     for ticker in tickers:
         try:
-            # Column structure depends on number of tickers downloaded
-            if isinstance(raw.columns, pd.MultiIndex):
-                close  = raw["Close"][ticker].rename("adj_close")
-                volume = raw["Volume"][ticker].rename("volume")
-            else:
-                # Single-ticker download — flat columns
-                close  = raw["Close"].rename("adj_close")
-                volume = raw["Volume"].rename("volume")
-
-            df = pd.concat([close, volume], axis=1).dropna(subset=["adj_close"])
-            df.index = pd.to_datetime(df.index)
-            df.insert(0, "ticker", ticker)
-            records.append(df)
+            df     = pd.DataFrame({new: raw[old][ticker] for old, new in fields.items()})
+            events = raw["Stock Splits"][ticker]
         except KeyError:
             log.warning("  Ticker %s not found in download result — skipping.", ticker)
+            continue
+
+        df = df.dropna(subset=["adj_close"])
+        df.index = pd.to_datetime(df.index)
+        df.insert(0, "ticker", ticker)
+        records.append(df.loc[:END])
+
+        events = events[events.fillna(0) != 0]
+        split_rows += [(ticker, pd.Timestamp(d), r) for d, r in events.items()]
 
     if not records:
         raise RuntimeError("Could not extract any ticker data.")
 
-    out = pd.concat(records).reset_index().rename(columns={"index": "date", "Date": "date"})
-    out["date"] = pd.to_datetime(out["date"])
-    return out
+    daily = pd.concat(records).rename_axis("date").reset_index()
+    return daily, pd.DataFrame(split_rows, columns=["ticker", "date", "ratio"])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -252,11 +259,12 @@ def get_shares_series(ticker: str) -> pd.Series | None:
 
 def build_market_cap(
     daily_long: pd.DataFrame,
+    splits: pd.DataFrame,
     tickers: list[str],
 ) -> pd.DataFrame:
     """
-    For each ticker, align its shares-outstanding series with price dates,
-    forward-fill any gaps, and compute market_cap = adj_close × shares.
+    For each ticker, restate its share counts in today's units and compute
+    market_cap = close × shares (see market_cap.py).
     Returns daily_long with a new 'market_cap' column.
     """
     log.info("Computing market cap (fetching shares outstanding) …")
@@ -276,27 +284,10 @@ def build_market_cap(
         if shares is None or shares.empty:
             sub["market_cap"] = np.nan
         else:
-            # ── Deduplicate shares index (get_shares_full can return
-            #    multiple entries for the same timestamp) ─────────────
-            shares = shares[~shares.index.duplicated(keep="last")].sort_index()
-
-            # Align shares to every price date via forward-fill
-            all_dates = sub["date"].sort_values().drop_duplicates()
-            combined_idx = shares.index.union(all_dates).drop_duplicates()
-            shares_reindexed = (
-                shares
-                .reindex(combined_idx)
-                .sort_index()
-                .ffill()
-                .bfill()
-                .reindex(all_dates)
-            )
-            # Map back onto sub using date as key
-            shares_map = shares_reindexed.values
             sub = sub.sort_values("date").reset_index(drop=True)
-            sub["shares"] = shares_map
-            sub["market_cap"] = sub["adj_close"] * sub["shares"]
-            sub = sub.drop(columns="shares")
+            own = splits[splits["ticker"] == ticker].set_index("date")["ratio"]
+            cap = compute_market_cap(sub.set_index("date")["close"], shares, own)
+            sub["market_cap"] = cap.to_numpy()
 
         mc_parts.append(sub)
 
@@ -323,6 +314,7 @@ def resample_to_monthly(daily_long: pd.DataFrame) -> pd.DataFrame:
 
     agg_rules = {
         "adj_close":  "last",
+        "close":      "last",
         "volume":     "sum",
         "market_cap": "last",
     }
@@ -390,11 +382,11 @@ def main() -> None:
 
     # 3. Flatten to long format
     log.info("Reshaping to long format …")
-    daily_long = extract_daily_prices(raw_prices, tickers)
+    daily_long, splits = extract_daily_prices(raw_prices, tickers)
     log.info("  Daily rows (before market-cap): %s", f"{len(daily_long):,}")
 
     # 4. Add market cap
-    daily_with_mc = build_market_cap(daily_long, tickers)
+    daily_with_mc = build_market_cap(daily_long, splits, tickers)
 
     # 5. Resample → monthly multi-index
     monthly = resample_to_monthly(daily_with_mc)
@@ -405,6 +397,7 @@ def main() -> None:
     # 7. Save
     log.info("Saving to %s …", OUT_FILE)
     monthly.to_parquet(OUT_FILE, engine="pyarrow", compression="snappy")
+    splits.to_csv(SPLITS_FILE, index=False)
     log.info("Done. File size: %.1f MB", OUT_FILE.stat().st_size / 1e6)
 
 

@@ -69,6 +69,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from evaluation.predictions import MODEL_META, load_predictions
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s  %(levelname)-8s  %(message)s",
@@ -87,26 +89,18 @@ TOP_PCT       = 0.10    # long leg  size
 BOT_PCT       = 0.10    # short leg size
 TC_BPS_ONEWAY = 15.0    # one-way transaction cost in basis points
 
-# ── Model display config ──────────────────────────────────────────────────────
-MODEL_META = {
-    "linear":    {"label": "Linear Baseline",     "color": "#888888", "ls": "--"},
-    "lstm":      {"label": "LSTM Baseline",        "color": "#2196F3", "ls": "-."},
-    "cfc":       {"label": "CfC (MSE)",            "color": "#E91E63", "ls": "-"},
-    "cfc_hybrid":{"label": "CfC + Turnover Loss",  "color": "#FF9800", "ls": "-"},
-}
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Data containers
 # ─────────────────────────────────────────────────────────────────────────────
 
 @dataclass
 class BacktestResult:
-    model_name:    str
+    model_name:    str            # metrics are averages over seeds
     monthly:       pd.DataFrame   # index=date, cols: gross_ret, tc, net_ret, turnover, n_long, n_short
     ann_return:    float
     ann_vol:       float
     sharpe:        float
+    sharpe_range:  tuple[float, float]   # lowest and highest seed
     max_drawdown:  float
     avg_turnover:  float
     avg_tc_bps:    float          # average monthly cost expressed in bps
@@ -216,6 +210,34 @@ def run_backtest(
 # Performance metrics
 # ─────────────────────────────────────────────────────────────────────────────
 
+def backtest_seeds(
+    model_name: str,
+    by_seed:    dict[int, pd.DataFrame],
+    factors_df: pd.DataFrame,
+) -> BacktestResult:
+    """
+    Backtest every seed on its own and average the metrics.
+
+    `monthly` is the average return across seeds.  It is for plotting only:
+    its own Sharpe would be flattered by diversification between seeds.
+    """
+    runs = [compute_metrics(model_name, run_backtest(df, factors_df))
+            for df in by_seed.values()]
+    sharpes = [r.sharpe for r in runs]
+    averaged = {
+        f: float(np.mean([getattr(r, f) for r in runs]))
+        for f in ("ann_return", "ann_vol", "sharpe", "max_drawdown",
+                  "avg_turnover", "avg_tc_bps")
+    }
+    return BacktestResult(
+        model_name   = model_name,
+        monthly      = sum(r.monthly for r in runs) / len(runs),
+        sharpe_range = (min(sharpes), max(sharpes)),
+        n_months     = runs[0].n_months,
+        **averaged,
+    )
+
+
 def compute_metrics(model_name: str, monthly: pd.DataFrame) -> BacktestResult:
     """
     Compute annualised performance metrics from a monthly return series.
@@ -237,6 +259,7 @@ def compute_metrics(model_name: str, monthly: pd.DataFrame) -> BacktestResult:
         ann_return   = ann_return,
         ann_vol      = ann_vol,
         sharpe       = sharpe,
+        sharpe_range = (sharpe, sharpe),
         max_drawdown = max_drawdown,
         avg_turnover = avg_turnover,
         avg_tc_bps   = avg_tc_bps,
@@ -380,7 +403,7 @@ def plot_monthly_returns_bar(
 
 def print_performance_table(results: dict[str, BacktestResult]) -> None:
     hdr = (f"{'Model':<18}  {'Ann.Ret':>8}  {'Ann.Vol':>8}  "
-           f"{'Sharpe':>7}  {'MaxDD':>8}  "
+           f"{'Sharpe':>7}  {'(seed range)':>14}  {'MaxDD':>8}  "
            f"{'Turnover':>9}  {'Avg TC':>7}  {'N':>5}")
     sep = "─" * len(hdr)
 
@@ -398,6 +421,7 @@ def print_performance_table(results: dict[str, BacktestResult]) -> None:
             f"{res.ann_return:>8.2%}  "
             f"{res.ann_vol:>8.2%}  "
             f"{res.sharpe:>7.3f}  "
+            f"({res.sharpe_range[0]:>5.2f} – {res.sharpe_range[1]:>4.2f})  "
             f"{res.max_drawdown:>8.2%}  "
             f"{res.avg_turnover:>9.1%}  "
             f"{res.avg_tc_bps:>6.1f}bp  "
@@ -405,20 +429,6 @@ def print_performance_table(results: dict[str, BacktestResult]) -> None:
         )
 
     print(f"  {sep}\n")
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Loading helpers
-# ─────────────────────────────────────────────────────────────────────────────
-
-def load_predictions(model_name: str) -> pd.DataFrame | None:
-    path = EVAL_DIR / f"predictions_{model_name}.parquet"
-    if not path.exists():
-        log.warning("  %s not found — skipping.", path.name)
-        return None
-    df = pd.read_parquet(path)
-    df["date"] = pd.to_datetime(df["date"])
-    return df
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -447,15 +457,12 @@ def run_backtest_analysis() -> dict[str, BacktestResult]:
     results: dict[str, BacktestResult] = {}
 
     for name in MODEL_META:
-        pred_df = load_predictions(name)
-        if pred_df is None:
+        by_seed = load_predictions(name)
+        if by_seed is None:
             continue
 
-        log.info("Running backtest: %s  (%s predictions) …",
-                 name, f"{len(pred_df):,}")
-
-        monthly  = run_backtest(pred_df, factors_df)
-        result   = compute_metrics(name, monthly)
+        log.info("Running backtest: %s  (%d seeds) …", name, len(by_seed))
+        result = backtest_seeds(name, by_seed, factors_df)
         results[name] = result
 
         log.info(

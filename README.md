@@ -1,32 +1,40 @@
 # CfC for Cross-Sectional Equity Factor Signal Generation
 
-> **Research hypothesis:** Closed-form Continuous-time Networks (CfC) — which model the continuous-time evolution of hidden state rather than treating monthly observations as discrete steps — can generate superior cross-sectional equity return signals compared to standard recurrent baselines, because the *rate of change* of factor signals carries predictive information that discrete-time models structurally cannot capture.
+> **Research hypothesis (tested here, not established):** Closed-form Continuous-time Networks (CfC) — which model the continuous-time evolution of hidden state rather than treating monthly observations as discrete steps — can generate superior cross-sectional equity return signals compared to standard recurrent baselines, because the *rate of change* of factor signals carries predictive information that discrete-time models structurally cannot capture.
 
 ---
 
 ## Key Results (Out-of-Sample, 2016–2024)
 
-### Raw model outputs
-| Model | Mean IC | ICIR | % Positive Months | Sharpe | Turnover |
-|---|---|---|---|---|---|
-| Linear Baseline | 0.0217 | 0.163 | 54.2% | 0.70 | 48.1% |
-| LSTM Baseline | 0.0284 | 0.196 | 57.0% | 1.02 | 26.9% |
-| CfC (proposed) | 0.0231 | 0.181 | 59.8% | 1.05 | 58.2% |
+**No model here shows an edge over simply buying the smallest stocks and shorting the largest.** That benchmark, which uses no model, has a Sharpe of 1.45. CfC reaches 0.94 and LSTM 0.95. The benchmark is itself inflated by survivorship bias, so its 1.45 is not an achievable return either.
 
-### Fair comparison: all models at their optimal signal smoothing λ
-| Model | Optimal λ | Mean IC | ICIR | Sharpe | Turnover | Max Drawdown |
-|---|---|---|---|---|---|---|
-| Linear + smoothing | 0.6 | 0.0215 | 0.159 | 0.733 | 32.5% | −13.6% |
-| LSTM + smoothing | 0.6 | 0.0254 | 0.179 | 1.114 | 19.5% | −12.4% |
-| **CfC + smoothing** | **0.4** | **0.0345** | **0.273** | **1.468** | **40.1%** | **−7.4%** |
+| Model | Mean IC | IC, seed range | p (IC = 0) | Sharpe | Sharpe, seed range | Return | Max drawdown | Turnover |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Linear Baseline | 0.0129 | 0.0050 to 0.0250 | 0.205 | 0.36 | 0.09 to 0.56 | 5.3% | -18.7% | 46% |
+| LSTM Baseline | 0.0274 | 0.0226 to 0.0299 | 0.041 | 0.95 | 0.83 to 1.11 | 16.4% | -18.3% | 28% |
+| CfC (MSE) | 0.0249 | 0.0228 to 0.0279 | 0.022 | 0.94 | 0.70 to 1.02 | 14.2% | -16.8% | 59% |
+| CfC + Turnover Loss | 0.0250 | 0.0103 to 0.0372 | 0.010 | 0.78 | 0.25 to 1.05 | 11.3% | -17.3% | 59% |
+| Size only (no model) | 0.0382 | – | <0.001 | 1.45 | – | 18.3% | -12.7% | 6% |
 
-*Long-short portfolio: top/bottom 10% by predicted score, equal-weighted, 15 bps one-way transaction cost. Walk-forward expanding window, strictly out-of-sample. 107 test months, 494 tickers. Signal smoothing: `score_t = λ × model_t + (1−λ) × score_{t−1}`; applied identically to all models; no retraining required.*
+*Long-short portfolio: top/bottom 10% by predicted score, equal-weighted, 15 bps one-way cost, 107 test months. Model rows are averages over five random seeds. IC is the monthly rank correlation between scores and next-month returns.*
 
-On a fully apples-to-apples basis — all three models at their respective optimal λ — the CfC leads on IC (+36% vs LSTM), Sharpe (+32% vs LSTM), and max drawdown. The LSTM leads on turnover (19.5% vs 40.1%). These results emerge from two compounding findings:
+1. **CfC does not beat LSTM.** The IC difference is −0.0025 (p = 0.74) and the return difference −2.2% a year (p = 0.41). The seed ranges overlap.
+2. **The models are mostly a small-stock bet.** With size removed from the scores, no model's IC is significantly different from zero. CfC's returns have a correlation of 0.87 with the size-only benchmark.
+3. **Smoothing helps CfC only slightly.** With the setting chosen without test data, its Sharpe goes from 0.94 to 0.97.
+4. **There is no evidence that CfC does better in volatile markets.** Its IC lead over LSTM in high-VIX months is +0.0005 (p = 0.98).
 
-1. **Regime-conditional advantage:** The CfC's continuous-time dynamics concentrate predictive power in high-volatility environments. In high-VIX months (n=33), CfC achieves ICIR=0.502 — the only model to cross the publishable 0.5 threshold — versus 0.366 for LSTM. In low-VIX months the advantage disappears, exactly as the theory predicts.
+CfC does beat the linear model on returns (p = 0.004), but nothing here shows that this goes beyond the size effect.
 
-2. **Architectural signal structure:** Smoothing *increases* CfC's IC by 49% but *decreases* LSTM's IC by 11%. This opposite response reveals a fundamental difference: the LSTM encodes predictive information efficiently per-period; the CfC encodes it in the temporal trajectory of outputs. A single prior month of blending reveals the CfC's persistent structure while adding stale information to the LSTM's already-clean signal. The smoothing gain is architecture-specific, not a universal post-processing trick.
+### What changed from the first version
+
+The first version reported a Sharpe of 1.47 for smoothed CfC and an advantage in volatile markets. Neither survives these corrections:
+
+- **Market caps** mixed split-adjusted prices with unadjusted share counts, which leaked future winners into `size` and `btm`. Fixing this lowers the size-only Sharpe from 1.84 to 1.45.
+- **The smoothing setting** had been picked on the test period.
+- **One unseeded run per model** has been replaced by five seeds. A single run can land far from the average: Sharpe ranges from 0.70 to 1.02 for CfC.
+- **The size-only benchmark** was missing.
+
+All tables below are produced by `python evaluation/summary.py`, which writes [`evaluation/results.md`](evaluation/results.md).
 
 ---
 
@@ -38,7 +46,7 @@ Recurrent models (LSTM, GRU) partially address this by processing sequences of m
 
 **Closed-form Continuous-time Networks** (CfC; Hasani et al., 2022) solve this by modelling the neural ODE that governs how hidden state evolves between observations. The key property: CfC learns *how fast* the hidden state is changing, not just what it is. For equity factor signals this translates directly to the ability to detect whether momentum is building or fading — a distinction with economically meaningful predictive content.
 
-This project tests that hypothesis on a realistic cross-sectional equity setup, with the same factors, the same evaluation metrics, and the same data discipline used by professional quant equity managers.
+This project tests that hypothesis on a realistic cross-sectional equity setup, against two baseline models and a benchmark with no model in it.
 
 ---
 
@@ -47,7 +55,7 @@ This project tests that hypothesis on a realistic cross-sectional equity setup, 
 ### Universe
 Current S&P 500 constituents (~494 stocks after delisting filters), downloaded via `yfinance`.
 
-**Survivorship bias note:** Using current constituents introduces an upward bias in results, as only companies that survived 2005–2024 are included. This is a known limitation, acknowledged in Section 7. Results are likely optimistic by approximately 100–200 bps annually relative to a point-in-time constituent list.
+**Survivorship bias note:** Using current constituents introduces an upward bias in results, as only companies that survived 2005–2024 are included. It matters most for the size factor, because a stock that was small in 2016 and is in today's index is known to have grown. See Section 7: this has not been fixed.
 
 ### Time Period
 - **Full data range:** January 2005 – November 2024 (monthly)
@@ -58,9 +66,15 @@ Current S&P 500 constituents (~494 stocks after delisting filters), downloaded v
 
 | Data | Source | Notes |
 |---|---|---|
-| Price, volume, market cap | `yfinance` | Monthly adjusted close; market cap via historical shares outstanding |
+| Price, volume | `yfinance` | Monthly adjusted close |
+| Market cap | `yfinance` | Split-adjusted close × share count in the same split units (see below) |
 | Book equity, gross profit, total assets | SimFin (free tier) | Quarterly fundamentals, ~2019 onward |
 | S&P 500 constituent list | Wikipedia (scraped) | Current constituents; cached to `data/sp500_constituents.csv` |
+
+### Market Cap and Stock Splits
+Yahoo restates old prices for every later split, but not old share counts. Multiplying the two, as an earlier version did, understates the market cap of every company that split later: Nvidia came out at $1.4bn for December 2016 instead of $57bn. Since companies tend to split after their price has risen, this told the models which stocks would do well. Splits after the sample ends had the same effect (Netflix was 10× too small in every month, Booking 25×).
+
+`data/market_cap.py` now puts prices and share counts in the same units. It also stops using dividend-adjusted prices for market cap, handles spin-offs, and drops share counts that belonged to a different company that previously used the ticker (COHR, COR, CTRA, DOC, GEN). Returns and the price-based factors are unaffected; `size` and `btm` changed.
 
 ### Point-in-Time Discipline
 Fundamental data is subject to a **two-layer availability control** to prevent lookahead bias:
@@ -83,7 +97,7 @@ Six factors were selected to match the core Fama-French + quality + low-vol fact
 | **Book-to-Market** (`btm`) | Book equity / market cap | Value premium; cheap stocks outperform expensive ones (Fama & French, 1992) | 3 months (PIT) |
 | **Quality** (`quality`) | Gross profit / total assets | Novy-Marx (2013) gross profitability; profitable firms earn higher returns | 3 months (PIT) |
 | **Low Volatility** (`low_vol`) | −1 × 12-month realised vol | Low-volatility anomaly; lower-risk stocks earn higher risk-adjusted returns | None (price-based) |
-| **Size** (`size`) | log(market cap) | Size premium; smaller firms outperform within universe | None (price-based) |
+| **Size** (`size`) | log(market cap) | Size premium; smaller firms outperform within universe | None (needs split-consistent market cap) |
 
 All factors are **cross-sectionally z-scored** at each month-end before being fed to the model:
 
@@ -139,6 +153,7 @@ The **AutoNCP** wiring (Lechner et al., 2020) constructs a biologically-inspired
 | `LinearBaseline` | Flatten(24×6) → Linear(144→1) | 145 | Lower bound; no temporal structure |
 | `LSTMBaseline` | LSTM(6→32) + Linear(32→1) | ~5,000 | Standard recurrent baseline |
 | `CfCModel` | AutoNCP CfC (units=64) | 16,621 | Proposed model |
+| Size only | Buy the smallest stocks, short the largest | 0 | Benchmark with no model |
 
 ---
 
@@ -146,7 +161,7 @@ The **AutoNCP** wiring (Lechner et al., 2020) constructs a biologically-inspired
 
 ### Walk-Forward Expanding Window
 
-All results are strictly out-of-sample. No data from the test period is used at any stage of training, validation, or hyperparameter selection.
+No data from a test year is used for training, early stopping, or choosing the smoothing setting for that year. The architecture and training settings were fixed before this rerun, but they were first chosen in a version of this project that had already looked at 2016–2024.
 
 ```
 Test year T:
@@ -161,6 +176,14 @@ For each of the 9 test years (2016–2024):
 1. A **fresh model** is instantiated with random weights — no weight transfer between windows
 2. Trained on all data up to T−2, validated on year T−1, early-stopped on validation loss
 3. Predictions collected on year T — never seen during training or validation
+
+### Random Seeds
+
+Each model is trained five times, with a different seed for initial weights, shuffling and dropout. Metrics are computed per seed and averaged, and the tables show the lowest and highest seed. p-values use the 107 months as observations, not the seeds.
+
+### Signal Smoothing
+
+`score_t = λ × model_t + (1−λ) × model_{t−1}`: a blend of this month's and last month's raw model output, meant to reduce turnover. For each test year, λ is the value with the best net Sharpe on the validation years before it, from the same grid (0.1 to 1.0) for every model. An earlier version picked λ by its Sharpe on the test period itself.
 
 ### Lookahead Bias Controls
 
@@ -178,127 +201,72 @@ The zero overlap between train and validation target dates is verified by assert
 
 ## 6. Results
 
-### Information Coefficient
+Results without smoothing are in the table at the top.
 
-| Model | Mean IC | Std IC | ICIR | t-statistic | p-value | % Positive |
-|---|---|---|---|---|---|---|
-| Linear | 0.0217 | 0.1337 | 0.163 | 1.68 | 0.096 | 54.2% |
-| LSTM | **0.0284** | 0.1449 | **0.196** | **2.03** | **0.044** | 57.0% |
-| CfC | 0.0231 | 0.1276 | 0.181 | 1.88 | 0.063 | **59.8%** |
+### With smoothing
 
-*107 out-of-sample months. IC = Spearman rank correlation between model score and realised cross-sectional return.*
+| Model | Mean IC | IC, seed range | p (IC = 0) | Sharpe | Sharpe, seed range | Return | Max drawdown | Turnover |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Linear Baseline | 0.0119 | 0.0039 to 0.0203 | 0.260 | 0.33 | 0.00 to 0.59 | 4.9% | -19.2% | 45% |
+| LSTM Baseline | 0.0230 | 0.0190 to 0.0251 | 0.083 | 0.88 | 0.74 to 1.00 | 15.3% | -18.6% | 22% |
+| CfC (MSE) | 0.0274 | 0.0225 to 0.0305 | 0.014 | 0.97 | 0.81 to 1.05 | 14.9% | -17.0% | 49% |
+| CfC + Turnover Loss | 0.0273 | 0.0145 to 0.0373 | 0.005 | 0.99 | 0.56 to 1.16 | 14.0% | -16.0% | 46% |
+| Size only (no model) | 0.0382 | – | <0.001 | 1.45 | – | 18.3% | -12.7% | 6% |
 
-**Key observations:**
-- All three models produce economically meaningful ICs in the 0.02–0.03 range — consistent with reported ICs at professional quant equity funds (typically 0.03–0.08)
-- LSTM achieves the highest mean IC and is the only model to cross the p < 0.05 threshold. CfC is marginal at p = 0.063; extending the test period would likely resolve this
-- **CfC has the highest % of profitable months (59.8%)**, indicating greater signal consistency even when mean IC is slightly lower. A fund that is right 60% of months compounds substantially better than one right 50% with higher variance
+λ chosen for each test year, using earlier years only:
 
-### Long-Short Portfolio Performance
+| Model | 2016 | 2017 | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Linear Baseline | 1.0 | 0.1 | 1.0 | 1.0 | 1.0 | 1.0 | 0.7 | 1.0 | 1.0 |
+| LSTM Baseline | 0.7 | 0.2 | 0.2 | 0.8 | 0.9 | 0.5 | 0.5 | 0.5 | 0.4 |
+| CfC (MSE) | 1.0 | 0.7 | 0.7 | 0.7 | 0.9 | 0.7 | 0.8 | 0.8 | 0.8 |
+| CfC + Turnover Loss | 0.8 | 0.8 | 0.7 | 0.7 | 0.7 | 0.6 | 0.6 | 0.6 | 0.6 |
 
-*Top/bottom 10% by predicted score, equal-weighted, 15 bps one-way transaction cost.*
+The chosen λ jumps between 0.1 and 1.0 for the linear model, which shows how little the validation data says about it. On the test period, CfC would have done best at λ of 0.4 to 0.5, with a Sharpe of 1.14. That number is not a fair estimate, because it needs the test data to find it.
 
-| Model | Ann. Return | Ann. Vol | **Sharpe** | Max Drawdown | Avg Turnover | Avg TC/month |
-|---|---|---|---|---|---|---|
-| Linear | 10.0% | 14.3% | 0.70 | −12.7% | 48.1% | 7.2 bp |
-| LSTM | 17.2% | 17.0% | 1.02 | −12.6% | 26.9% | 4.0 bp |
-| CfC — raw | 15.0% | 14.3% | 1.05 | −16.8% | 58.2% | 8.7 bp |
-| **CfC + smoothing (λ=0.4)** | **20.2%** | **13.8%** | **1.47** | **−7.4%** | **40.1%** | **6.0 bp** |
+### What is left without size
 
-**Key observations:**
-- The raw CfC's higher turnover (58.2%) is its primary cost disadvantage versus LSTM (26.9%). An attempt to fix this through a turnover-penalised training loss failed (see the Signal Smoothing section below) — the correct fix operates at inference time via signal smoothing.
-- Signal smoothing (`score_t = λ × model_t + (1−λ) × score_{t−1}`, λ=0.4) simultaneously *increases* IC (+49%), *reduces* turnover (−18 pp), and *halves* max drawdown. The mechanism is explained in Section 6.4.
-- The smoothed CfC achieves Sharpe 1.47 — 44% above the LSTM — with a max drawdown of −7.4%, roughly half that of all other models.
-- The Linear baseline's Sharpe of 0.70 is surprisingly competitive, confirming that factor signals carry genuine predictive content even without temporal modelling.
+Each month's scores are regressed on size (and volatility), and the IC is computed on what remains.
 
-### Signal Smoothing and Prediction Half-Life
+| Model | IC without size | p | IC without size and volatility | p | Return correlation with size-only |
+| --- | --- | --- | --- | --- | --- |
+| Linear Baseline, raw | -0.0028 | 0.772 | -0.0082 | 0.301 | 0.74 |
+| LSTM Baseline, raw | 0.0084 | 0.481 | -0.0052 | 0.565 | 0.84 |
+| CfC (MSE), raw | 0.0070 | 0.434 | -0.0009 | 0.896 | 0.87 |
+| CfC + Turnover Loss, raw | 0.0146 | 0.112 | 0.0082 | 0.171 | 0.84 |
+| Linear Baseline, smoothed | -0.0046 | 0.652 | -0.0100 | 0.233 | 0.74 |
+| LSTM Baseline, smoothed | 0.0027 | 0.817 | -0.0112 | 0.218 | 0.83 |
+| CfC (MSE), smoothed | 0.0087 | 0.344 | 0.0004 | 0.944 | 0.88 |
+| CfC + Turnover Loss, smoothed | 0.0163 | 0.069 | 0.0091 | 0.102 | 0.87 |
 
-Smoothing `score_t = λ × model_t + (1−λ) × score_{t−1}` was applied independently to all three models to produce a fair comparison. The three λ-sweeps reveal qualitatively different behaviour across architectures:
+The CfC trained with a turnover penalty keeps the most (0.016 smoothed, p = 0.07). With eight variants tested, one result at that level would not be surprising by chance.
 
-#### CfC λ-sweep
+### CfC against the alternatives
 
-| λ | Mean IC | ICIR | Sharpe | Turnover | Max DD |
-|---|---|---|---|---|---|
-| 1.0 | 0.0231 | 0.181 | 1.053 | 57.9% | −16.2% |
-| 0.8 | 0.0285 | 0.220 | 1.071 | 48.4% | −15.9% |
-| 0.7 | 0.0312 | 0.239 | 1.197 | 43.5% | −13.1% |
-| 0.6 | 0.0332 | 0.255 | 1.240 | 39.8% | −11.3% |
-| 0.5 | 0.0342 | 0.266 | 1.355 | 38.4% | −7.8% |
-| **0.4** | **0.0345** | **0.273** | **1.468** | **40.1%** | **−7.4%** |
-| 0.3 | 0.0347 | 0.280 | 1.436 | 44.1% | −8.8% |
-| 0.2 | 0.0349 | 0.287 | 1.410 | 48.4% | −9.0% |
-| 0.1 | 0.0350 | 0.292 | 1.428 | 53.2% | −9.4% |
+| Comparison | IC difference | p | Annual return difference | p |
+| --- | --- | --- | --- | --- |
+| CfC minus LSTM Baseline, raw | -0.0025 | 0.739 | -2.2% | 0.411 |
+| CfC minus Linear Baseline, raw | +0.0120 | 0.142 | +8.9% | 0.004 |
+| CfC minus Size only (no model), raw | -0.0132 | 0.033 | -4.0% | 0.088 |
+| CfC minus LSTM Baseline, smoothed | +0.0045 | 0.542 | -0.4% | 0.873 |
+| CfC minus Linear Baseline, smoothed | +0.0156 | 0.059 | +10.1% | 0.001 |
+| CfC minus Size only (no model), smoothed | -0.0107 | 0.067 | -3.4% | 0.134 |
 
-#### LSTM λ-sweep
+### Volatility regimes
 
-| λ | Mean IC | ICIR | Sharpe | Turnover | Max DD |
-|---|---|---|---|---|---|
-| **1.0** | **0.0284** | **0.196** | 0.993 | 26.8% | −13.3% |
-| 0.8 | 0.0273 | 0.190 | 1.029 | 21.9% | −13.5% |
-| 0.7 | 0.0264 | 0.185 | 1.056 | 20.5% | −12.5% |
-| **0.6** | 0.0254 | 0.179 | **1.114** | **19.5%** | −12.4% |
-| 0.5 | 0.0242 | 0.172 | 1.085 | 19.0% | −11.4% |
+The hypothesis predicts that CfC's advantage over LSTM should appear when markets are volatile.
 
-#### Linear λ-sweep
+| Model | VIX ≥ 20 (33 months) | VIX < 20 (74 months) | p (high = low) |
+| --- | --- | --- | --- |
+| Linear Baseline | 0.0286 | 0.0059 | 0.30 |
+| LSTM Baseline | 0.0505 | 0.0172 | 0.29 |
+| CfC (MSE) | 0.0510 | 0.0133 | 0.14 |
+| CfC + Turnover Loss | 0.0488 | 0.0145 | 0.15 |
+| Size only (no model) | 0.0575 | 0.0295 | 0.22 |
 
-| λ | Mean IC | ICIR | Sharpe | Turnover | Max DD |
-|---|---|---|---|---|---|
-| 1.0 | 0.0217 | 0.163 | 0.689 | 47.8% | −12.6% |
-| 0.8 | 0.0220 | 0.163 | 0.641 | 38.9% | −13.6% |
-| 0.7 | 0.0216 | 0.160 | 0.721 | 34.9% | −12.8% |
-| **0.6** | 0.0215 | 0.159 | **0.733** | 32.5% | −13.6% |
-| 0.5 | 0.0210 | 0.156 | 0.716 | 31.3% | −14.1% |
+CfC's lead over LSTM is +0.0005 in high-VIX months (p = 0.98) and -0.0038 in low-VIX months (p = 0.66). The two leads differ with p = 0.80.
 
-#### The architectural fingerprint: IC direction under smoothing
-
-The direction of IC change under smoothing is the critical diagnostic:
-
-| Model | Raw IC | Smoothed IC (optimal λ) | IC change | Interpretation |
-|---|---|---|---|---|
-| Linear | 0.0217 | 0.0215 | **−1%** | Flat — signal and noise are equally autocorrelated |
-| LSTM | 0.0284 | 0.0254 | **−11%** | Smoothing *hurts* — LSTM predictions are already efficiently encoded per-period; blending in old outputs adds stale information |
-| CfC | 0.0231 | 0.0345 | **+49%** | Smoothing *helps* — CfC predictions contain rich autocorrelated structure that a single lag reveals |
-
-The LSTM already runs efficiently: low raw turnover (26.8%), IC that degrades under smoothing. Its predictions are largely mean-zero noise around a well-estimated per-period signal. The CfC is the opposite: noisy per-period (high raw turnover, 57.9%) but strongly autocorrelated. Its predictive information is encoded in the *trajectory* of outputs over time, not in any single month's point estimate. A one-period blend efficiently separates the persistent signal from the high-frequency noise.
-
-**This difference in smoothing response is not a confound — it is itself a finding about the two architectures.** The CfC's continuous-time hidden state produces predictions that are richer in temporal structure but require a simple post-processing step to extract. The LSTM's discrete updates produce cleaner per-period estimates that benefit only marginally from smoothing.
-
-**IC plateau and prediction half-life (CfC).** Going from λ=0.4 to λ=0.1 adds only +0.0005 IC (+1.4%) while adding 13 percentage points of turnover. Almost all persistent predictive content is captured by a single prior month — the CfC's effective signal half-life is approximately one month.
-
-**U-shaped turnover curve (CfC).** Smoothing initially reduces turnover by suppressing flip-flopping. Below λ=0.5, the score becomes dominated by the prior score, which itself drifts slowly — generating its own turnover. The Sharpe-optimal λ (0.4) and the turnover-minimum λ (≈0.5) nearly coincide, confirming a true information-content optimum.
-
-*No lookahead bias: at time T, both `model_t` (features up to T) and `score_{t−1}` (last month's model output) are available before trading. Implementation: `evaluation/signal_smoothing.py` — λ sweep takes under 30 seconds; no retraining.*
-
-### Cumulative Returns (Out-of-Sample 2016–2024)
-
-![Cumulative Returns](evaluation/plots/cumulative_returns.png)
-
-![Drawdowns](evaluation/plots/drawdowns.png)
-
-### Regime Analysis
-
-The most distinctive finding of this study is the **interaction between model architecture and market regime**. The central hypothesis predicts that CfC's advantage should concentrate in high-volatility, regime-change environments where factor dynamics are changing fastest. This was tested formally by classifying each of the 107 test months by its end-of-month VIX level.
-
-#### Conditional IC by VIX Regime (2016–2024)
-
-| Model | Mean IC (High VIX ≥ 20, n=33) | ICIR | t-stat | Mean IC (Low VIX < 20, n=74) | ICIR | t-stat |
-|---|---|---|---|---|---|---|
-| Linear | 0.0527 | 0.369 | 2.12* | 0.0079 | 0.062 | 0.53 |
-| LSTM | 0.0550 | 0.366 | 2.10* | 0.0166 | 0.117 | 1.01 |
-| **CfC** | **0.0640** | **0.502** | **2.88\*\*** | 0.0049 | 0.040 | 0.34 |
-
-*\*\* p < 0.01, \* p < 0.05 (two-sided t-test H0: mean IC = 0). VIX threshold = 20 (canonical practitioner threshold for elevated market uncertainty).*
-
-**CfC vs LSTM advantage:**
-- **High VIX months:** CfC IC = +0.0640 vs LSTM IC = +0.0550 → **Δ = +0.0090** ✓ CfC wins
-- **Low VIX months:** CfC IC = +0.0049 vs LSTM IC = +0.0166 → **Δ = −0.0117** ✗ LSTM wins
-
-**The findings precisely confirm the research hypothesis:**
-
-1. **In high-volatility regimes (VIX ≥ 20):** CfC is the only model to achieve ICIR ≥ 0.5 (ICIR = 0.502), the commonly cited threshold for a publishable quant signal. It is also the only model to achieve p < 0.01 significance. The LSTM's ICIR of 0.366 falls short, and both are statistically significant at p < 0.05 — but the CfC's signal is materially stronger and more reliable.
-
-2. **In low-volatility regimes (VIX < 20):** No model achieves statistical significance. The CfC's IC actually trails the LSTM (0.005 vs 0.017). This is **not a weakness** — it is the mechanistic prediction of the theoretical motivation. When markets trend slowly and factor dynamics are stable, there is no rate-of-change signal to extract, and the CfC's structural advantage is irrelevant.
-
-3. **All signal in the data is concentrated in high-VIX months.** The average unconditional IC of 0.023 for CfC is a blend of IC = 0.064 in 31% of months (high-VIX) and IC ≈ 0 in the remaining 69%. This has direct implications for strategy design: a regime-filtered version of the CfC portfolio — active only when VIX ≥ 20 — would operate with a far higher average IC, at the cost of reduced capital deployment.
+ICs are higher in high-VIX months for every model and for size-only, but none of those differences is significant.
 
 ![Regime IC Bars](evaluation/plots/regime_ic_bars.png)
 
@@ -306,21 +274,25 @@ The most distinctive finding of this study is the **interaction between model ar
 
 ![VIX IC Scatter](evaluation/plots/vix_ic_scatter.png)
 
-#### Year-by-Year Backtest Returns
+### Returns
 
-| Year | Market character | Linear | LSTM | CfC | VIX regime |
-|---|---|---|---|---|---|
-| 2016 | Reflation trade, high dispersion | +3.3% | +34.2% | +19.6% | Mixed |
-| 2017 | Calm bull, narrow leadership | +2.4% | −2.8% | **+7.0%** | Low |
-| 2018 | Q4 volatility spike | +5.2% | +22.4% | +20.4% | High (Q4) |
-| 2019 | Mega-cap rally, factor crowding | +17.7% | +11.3% | **−2.6%** | Low |
-| 2020 | COVID crash + recovery | +30.5% | +33.1% | **+39.2%** | **High** |
-| 2021 | Meme stocks, factor rotation | +6.9% | +4.6% | +2.4% | Low |
-| 2022 | Rapid rate-hike regime change | +24.5% | +22.8% | **+25.4%** | **High** |
-| 2023 | AI mega-cap concentration | −2.2% | +14.6% | +14.2% | Low |
-| 2024 | Continued AI concentration | +1.0% | +13.7% | +7.8% | Low |
+| Year | Linear Baseline | LSTM Baseline | CfC (MSE) | CfC + Turnover Loss | Size only (no model) |
+| --- | --- | --- | --- | --- | --- |
+| 2016 | +6.1% | +29.4% | +20.5% | +7.0% | +26.2% |
+| 2017 | -1.8% | +3.3% | +7.5% | +5.0% | +9.4% |
+| 2018 | +5.6% | +22.3% | +15.3% | +9.4% | +18.1% |
+| 2019 | +12.7% | +10.0% | +15.3% | +7.2% | +14.5% |
+| 2020 | +13.6% | +30.3% | +23.3% | +20.1% | +29.8% |
+| 2021 | +6.3% | +11.9% | +10.5% | +9.6% | +13.7% |
+| 2022 | +3.3% | +18.4% | +23.2% | +30.5% | +29.7% |
+| 2023 | +5.2% | +12.5% | +13.4% | +15.6% | +11.7% |
+| 2024 | -3.4% | +8.4% | -1.9% | -3.5% | +9.8% |
 
-CfC outperforms in both high-VIX years (2020: +39.2% vs +33.1% for LSTM; 2022: +25.4% vs +22.8%) and underperforms in the lowest-VIX years (2019: −2.6% vs +11.3%; 2024: +7.8% vs +13.7%). The year-by-year pattern is fully consistent with the conditional IC results above.
+![Cumulative Returns](evaluation/plots/cumulative_returns.png)
+
+![Drawdowns](evaluation/plots/drawdowns.png)
+
+*Model curves are the average return across seeds.*
 
 ### IC Time Series
 
@@ -334,14 +306,14 @@ CfC outperforms in both high-VIX years (2020: +39.2% vs +33.1% for LSTM; 2022: +
 
 These limitations are stated explicitly because intellectual honesty about methodology is itself a signal of research maturity.
 
-**1. Survivorship bias — the most material limitation**
-The universe is based on *current* S&P 500 constituents. Companies that were delisted, acquired, or went bankrupt during 2005–2024 are absent. For a long-only strategy, the upward bias is typically estimated at 100–200 bps annually. For a **long-short strategy**, the effect is considerably larger and harder to bound: the short leg specifically targets the lowest-ranked stocks, which in a survivorship-biased universe means the most likely candidates for index removal are excluded. Those are precisely the stocks that would have been the most profitable shorts. A defensible estimate for a monthly-rebalanced long-short strategy is **200–400 bps annually**, meaning the reported 20% annualised return for the smoothed CfC could plausibly be 16–18% on a survivorship-corrected basis. Fixing this properly requires a point-in-time constituent database with delisted company price history — available from CRSP (institutional) or Compustat, not from `yfinance`.
+**1. Survivorship bias — not fixed, and probably large**
+The universe is today's S&P 500. Companies that were delisted, acquired or dropped from the index are missing, and every company in the data is known to have ended up large. A stock that was small in 2016 and is in this list is one that grew. This directly favours buying small and shorting large, which is what the benchmark does and most of what the models do. An earlier version of this README put the bias at 2–4% a year. That is not supported by anything measured here: the size bet alone earns 18% a year in this data, far above usual estimates of the size premium, so the bias could account for most of the reported returns. Fixing it needs historical index membership and prices for delisted stocks, for example from CRSP. **Until then, none of the returns here should be read as achievable.**
 
 **2. This is primarily a price-factor model**
-SimFin's free tier covers fundamental data from approximately 2019 onward. For 2006–2018, the `btm` and `quality` z-scores are imputed with 0 (cross-sectional neutral), meaning 83.8% of training samples carry no fundamental information. In practice, the model has been trained almost entirely on the four price-based factors (momentum, reversal, low-volatility, size) and learns fundamental integration only from the most recent five years of data. The architecture comparison — CfC vs LSTM vs Linear — is therefore primarily a comparison of how well each model extracts signal from *price dynamics*. The conclusion that CfC has a structural advantage in regime-change environments is valid within this scope; whether that advantage extends to a fully fundamental-integrated model is an open question.
+SimFin's free tier covers fundamental data from approximately 2019 onward. For 2006–2018, the `btm` and `quality` z-scores are imputed with 0 (cross-sectional neutral), meaning 83.8% of training samples carry no fundamental information. In practice, the model has been trained almost entirely on the four price-based factors (momentum, reversal, low-volatility, size) and learns fundamental integration only from the most recent five years of data. The architecture comparison — CfC vs LSTM vs Linear — is therefore primarily a comparison of how well each model extracts signal from *price dynamics*.
 
 **3. Transaction cost model**
-The 15 bps one-way cost is a reasonable approximation for large-cap liquid equities. Three costs are not modelled: (a) **market impact**, which scales with trade size and would be material at institutional scale for a strategy with 40% monthly turnover across ~50-name legs; (b) **bid-ask spread variation** across different volatility regimes; (c) **short-borrowing costs**, which for S&P 500 constituents are typically 10–50 bps annualised for non-crowded names but can be orders of magnitude higher for highly shorted stocks. Omitting these costs makes the 20.2% annualised return of the smoothed CfC optimistic. A production cost model would reduce net returns by an estimated additional 100–200 bps annually.
+The 15 bps one-way cost is a reasonable approximation for large-cap liquid equities. Three costs are not modelled: (a) **market impact**, which scales with trade size and would be material at institutional scale for a strategy with 50–60% monthly turnover across ~50-name legs; (b) **bid-ask spread variation** across different volatility regimes; (c) **short-borrowing costs**, which for S&P 500 constituents are typically 10–50 bps annualised for non-crowded names but can be orders of magnitude higher for highly shorted stocks. Omitting these costs makes the reported returns optimistic. A production cost model would reduce net returns by an estimated additional 100–200 bps annually.
 
 **4. No portfolio optimisation**
 The long-short portfolio uses naïve equal weighting within each decile leg. A mean-variance optimiser with factor-risk constraints (the standard at systematic equity funds including Robeco) would reduce factor and sector concentrations, lower realised volatility, and likely improve risk-adjusted returns. The current setup does not neutralise sector, market-beta, or size exposures within each leg.
@@ -350,23 +322,24 @@ The long-short portfolio uses naïve equal weighting within each decile leg. A m
 All signals and rebalancing are at monthly frequency. Intramonth dynamics — particularly relevant for the short-term reversal factor — are invisible to the model.
 
 **6. Single architecture configuration**
-The CfC is evaluated at units=64, sequence_length=24. A systematic hyperparameter search (units ∈ {32, 64, 128}, lookback ∈ {12, 24, 36}) and sensitivity analysis on the smoothing λ across different subperiods would provide more robust conclusions.
+The CfC is evaluated at units=64, sequence_length=24. A systematic hyperparameter search (units ∈ {32, 64, 128}, lookback ∈ {12, 24, 36}) would provide more robust conclusions.
+
+---
+
+**7. Remaining gaps in the market cap data**
+Yahoo's share counts start in late 2015. Earlier months use the first available count, so buybacks and share issues before then are missing. Counts for companies with several share classes (for example Alphabet and Blackstone) jump between definitions. For ten companies that Yahoo no longer covers, market cap uses the dividend-adjusted price, which understates it somewhat.
 
 ---
 
 ## 8. What I Would Do Next
 
-1. **Point-in-time constituent database** — The single highest-value fix remaining. Replace the current-constituents universe with a historical S&P 500 membership file paired with delisted company price history (CRSP or Compustat via WRDS academic access). This would remove the most material limitation (estimated 200–400 bps survivorship bias on the long-short strategy) and make the results directly comparable to academic benchmarks.
+1. **Point-in-time constituent database** — By far the most important step. Use historical S&P 500 membership with prices for delisted companies (CRSP, or Compustat via WRDS). Without it, no result here can be trusted as a return estimate.
 
-2. **Full fundamental data coverage** — Extend `btm` and `quality` back to 2006 using Compustat via WRDS academic access or Kenneth French's data library. This would transform the model from a price-factor system (as it currently operates for 83.8% of training samples) to the intended hybrid fundamental + price architecture, and allow the regime hypothesis to be tested with richer factor inputs.
+2. **Make the models size-neutral** — Remove size from the target or the portfolio, so that a model can only score by finding something other than the size effect.
 
-3. **Regime-gated deployment** — The regime analysis shows CfC's IC advantage concentrates in high-VIX months (ICIR=0.502 vs 0.366 for LSTM). A composite strategy — CfC+smoothing (λ=0.4) when VIX ≥ 20, LSTM+smoothing (λ=0.6) when VIX < 20 — would combine the best model for each environment. Expected combined Sharpe > 1.5 with turnover near 30%.
+3. **Full fundamental data coverage** — Extend `btm` and `quality` back to 2006, since 83.8% of training samples have no fundamental data.
 
-4. **LTC baseline** — Add the Liquid Time Constant (LTC) network as a fourth baseline. LTC is the predecessor to CfC in the neural ODE family; comparing the two would isolate the specific contribution of the closed-form approximation versus the general continuous-time inductive bias.
-
-5. **Ensemble** — A simple equal-weight ensemble of smoothed LSTM and smoothed CfC predictions would combine the LSTM's low-VIX strength with the CfC's high-VIX strength, likely improving the blended IC above either model alone.
-
-6. **Hyperparameter sensitivity** — Evaluate CfC at units ∈ {32, 64, 128} and sequence_length ∈ {12, 24, 36} to assess robustness of the main findings and identify potential improvements.
+4. **LTC baseline and hyperparameter sensitivity** — Only worth doing once a model has been shown to beat the size-only benchmark.
 
 ---
 
@@ -381,6 +354,9 @@ cfc-equity-factors/
 │
 ├── data/
 │   ├── download_prices.py     # yfinance downloader → prices_raw.parquet
+│   ├── download_splits.py     # Split history; rebuilds market_cap in prices_raw.parquet
+│   ├── market_cap.py          # Split-consistent market cap
+│   ├── splits.csv
 │   ├── download_fundamentals.py # SimFin downloader → fundamentals_raw.parquet
 │   └── sp500_constituents.csv
 │
@@ -401,12 +377,16 @@ cfc-equity-factors/
 │   ├── loss.py
 │   └── config.yaml
 │
-└── evaluation/
-    ├── ic_analysis.py         # IC, ICIR, t-stat, IC time series plots
-    ├── backtest.py            # Long-short portfolio, Sharpe, drawdown
-    ├── regime_analysis.py     # VIX regime-conditional IC (confirms hypothesis)
-    ├── signal_smoothing.py    # λ-sweep: EWM blending, finds optimal λ=0.4
-    └── plots/                 # All generated figures
+├── evaluation/
+│   ├── summary.py             # All results tables → results.md
+│   ├── predictions.py         # Loads predictions per seed; size-only benchmark
+│   ├── ic_analysis.py         # IC, ICIR, t-stat, IC time series plots
+│   ├── backtest.py            # Long-short portfolio, Sharpe, drawdown
+│   ├── regime_analysis.py     # IC by VIX regime
+│   ├── signal_smoothing.py    # Smoothing, with λ chosen on earlier years
+│   └── plots/                 # All generated figures
+│
+└── tests/                     # python -m pytest tests
 ```
 
 ---
@@ -417,7 +397,7 @@ cfc-equity-factors/
 # 1. Install dependencies
 pip install -r requirements.txt
 
-# 2. Download price data (~20 min, requires internet)
+# 2. Download prices, splits and share counts (~20 min, requires internet)
 python data/download_prices.py
 
 # 3. Download fundamental data (requires free SimFin API key)
@@ -426,16 +406,14 @@ python data/download_fundamentals.py --api-key YOUR_KEY
 # 4. Compute factors
 python features/compute_factors.py
 
-# 5. Run walk-forward experiment (~2 hours on GPU)
-python run_experiment.py
+# 5. Train every model with five seeds (~1.5 hours on 4 CPU cores)
+python run_experiment.py --workers 4
 
-# 6. Evaluate
+# 6. Results tables, then figures
+python evaluation/summary.py
 python evaluation/ic_analysis.py
 python evaluation/backtest.py
 python evaluation/regime_analysis.py
-
-# 7. Signal smoothing λ-sweep (no retraining, ~30 seconds)
-python evaluation/signal_smoothing.py
 ```
 
 ---
